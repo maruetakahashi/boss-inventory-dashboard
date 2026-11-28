@@ -1,0 +1,38 @@
+# Render 無料枠へのデプロイ設定
+# 使い方：このリポジトリをGitHubに置き、Renderで「New +」→「Web Service」→
+# 「Build and deploy from a Git repository」を選び、この render.yaml を使う。
+# （Blueprintとして読み込まれる。）
+# デプロイ後に発行される公開URLが homeURL になる。
+# RedirectURL は https://<サービス名>.onrender.com/oauth/callback
+services:
+  - type: web
+    name: boss-inventory-dashboard
+    env: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /api/status
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # BOSSの在庫を取る期間（日数）。GetInventoryは期間内に更新のあった商品だけ返す。
+      - key: BOSS_INVENTORY_DAYS
+        value: "90"
+      # 僅少在庫の基準（販売可能数がこの数以下でハイライト）
+      - key: LOW_STOCK_THRESHOLD
+        value: "5"
+      # BOSS外部連携APIの認証情報。ハングリードから発行されたら
+      # Renderのダッシュボード（Environment）で設定する。
+      # ここには値を書かない（sync: false = ダッシュボードで入力する項目）。
+      - key: BOSS_CLIENT_ID
+        sync: false
+      - key: BOSS_CLIENT_SECRET
+        sync: false
+      - key: BOSS_REDIRECT_URI
+        sync: false
+      - key: BOSS_API_BASE
+        value: https://api.boss-oms.jp/BOSS-API/
+      - key: BOSS_AUTH_BASE
+        value: https://auth.boss-oms.jp/realms/boss
+      - key: BOSS_SCOPE
+        value: "order inventory mow-shipment"

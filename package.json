@@ -1,0 +1,1 @@
+{"description":"BOSS OMSの在庫（SKU・在庫数）を表示・管理する読み取り専用の管理画面","engines":{"node":">=18"},"license":"UNLICENSED","main":"server.js","name":"boss-inventory-dashboard","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
