@@ -1,0 +1,1 @@
+{"rewrites":[{"destination":"/api/oauth-callback","source":"/oauth/callback"}]}

@@ -2,6 +2,12 @@
 // BOSS外部連携API クライアント（読み取り専用：GetInventory）
 // 認証情報は環境変数からのみ読む。ここに秘密情報を直書きしないこと。
 //
+// ステートレス設計：トークンはサーバーのメモリに保持しない。
+// 呼び出し元がトークンを渡し、更新されたトークンを返り値で受け取る。
+// Vercel Functionsは呼び出しごとに別プロセスになる可能性があり、
+// インスタンス間でメモリを共有しないため。トークンの保存先は
+// 呼び出し元（lib/core.js）が管理する暗号化Cookie。
+//
 // 確認済みの仕様（BOSSマニュアル 2026-11-21確認）：
 // - APIホスト: https://api.boss-oms.jp/BOSS-API/
 // - 在庫取得: GET /v1/inventory/list（fromDateTime〜toDateTimeの期間に更新のあった商品）
@@ -21,16 +27,10 @@ const AUTHORIZE_URL = `${AUTH_BASE}/protocol/openid-connect/auth`;
 const SCOPE = process.env.BOSS_SCOPE || "order inventory mow-shipment";
 const INVENTORY_DAYS = parseInt(process.env.BOSS_INVENTORY_DAYS || "90", 10);
 
-// トークンはメモリ内のみに保持する（ファイルやDBには保存しない）。
-// サーバーを再起動すると消えるので、その場合はもう一度「BOSSと連携する」から認証する。
-const tokens = { accessToken: null, refreshToken: null, expiresAt: 0 };
-
+// トークンの形: { accessToken, refreshToken, expiresAt }
+// expiresAt は access_token の期限（UNIXミリ秒）。30秒の余裕を見て設定する。
 function isConfigured() {
   return Boolean(process.env.BOSS_CLIENT_ID && process.env.BOSS_CLIENT_SECRET);
-}
-
-function hasTokens() {
-  return Boolean(tokens.refreshToken);
 }
 
 function redirectUri() {
@@ -66,13 +66,16 @@ async function postToken(body) {
   return data;
 }
 
-function storeTokens(data) {
-  tokens.accessToken = data.access_token || null;
-  if (data.refresh_token) tokens.refreshToken = data.refresh_token;
-  // access_tokenは5分で切れる。30秒の余裕を見て期限を設定する。
-  tokens.expiresAt = Date.now() + (data.expires_in ? data.expires_in * 1000 : 5 * 60 * 1000) - 30 * 1000;
+function buildTokens(data) {
+  return {
+    accessToken: data.access_token || null,
+    refreshToken: data.refresh_token || null,
+    // access_tokenは5分で切れる。30秒の余裕を見て期限を設定する。
+    expiresAt: Date.now() + (data.expires_in ? data.expires_in * 1000 : 5 * 60 * 1000) - 30 * 1000,
+  };
 }
 
+// 認可コードをトークンと交換する。返り値はトークン（保存は呼び出し元の役目）。
 async function exchangeCode(code) {
   const data = await postToken({
     grant_type: "authorization_code",
@@ -81,25 +84,36 @@ async function exchangeCode(code) {
     client_id: process.env.BOSS_CLIENT_ID,
     client_secret: process.env.BOSS_CLIENT_SECRET,
   });
-  storeTokens(data);
-  return { ok: true };
+  return buildTokens(data);
 }
 
-async function getAccessToken() {
-  if (tokens.accessToken && Date.now() < tokens.expiresAt) return tokens.accessToken;
-  if (!tokens.refreshToken) {
-    const err = new Error("BOSSの認証がまだ完了していません。「BOSSと連携する」ボタンから認証してください。");
-    err.code = "NEED_AUTH";
-    throw err;
-  }
+// refresh_tokenでaccess_tokenを更新する。新しいrefresh_tokenが
+// 返ってこなければ古いものを維持する。返り値は新しいトークン。
+async function refreshTokens(tokens) {
   const data = await postToken({
     grant_type: "refresh_token",
     refresh_token: tokens.refreshToken,
     client_id: process.env.BOSS_CLIENT_ID,
     client_secret: process.env.BOSS_CLIENT_SECRET,
   });
-  storeTokens(data);
-  return tokens.accessToken;
+  const next = buildTokens(data);
+  if (!next.refreshToken) next.refreshToken = tokens.refreshToken;
+  return next;
+}
+
+// 有効なaccess_tokenを返す。切れていればrefresh_tokenで更新する。
+// 返り値: { accessToken, tokens }（tokensは更新後のトークン。更新がなければ渡したものと同じ）
+async function getValidAccessToken(tokens) {
+  if (tokens.accessToken && Date.now() < tokens.expiresAt) {
+    return { accessToken: tokens.accessToken, tokens };
+  }
+  if (!tokens.refreshToken) {
+    const err = new Error("BOSSの認証がまだ完了していません。「BOSSと連携する」ボタンから認証してください。");
+    err.code = "NEED_AUTH";
+    throw err;
+  }
+  const next = await refreshTokens(tokens);
+  return { accessToken: next.accessToken, tokens: next };
 }
 
 function numOrNull(v) {
@@ -126,8 +140,12 @@ function normalizeItem(raw) {
   };
 }
 
-async function fetchInventory() {
-  const accessToken = await getAccessToken();
+// 在庫を取得する。引数tokensは { accessToken, refreshToken, expiresAt }。
+// 返り値: { items, tokens }（tokensは更新後のトークン。更新がなければ渡したものと同じ）
+// 認証が切れて復旧できない場合は NEED_AUTH エラーを投げる。
+// その場合 err.tokens には accessToken を消したトークンが入る（呼び出し元はCookieを消すこと）。
+async function fetchInventory(tokens) {
+  const { accessToken, tokens: current } = await getValidAccessToken(tokens);
   const to = new Date();
   const from = new Date(to.getTime() - INVENTORY_DAYS * 24 * 60 * 60 * 1000);
   const params = new URLSearchParams({
@@ -137,9 +155,9 @@ async function fetchInventory() {
   const url = `${API_BASE}/v1/inventory/list?${params.toString()}`;
   const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
   if (res.status === 401) {
-    tokens.accessToken = null;
     const err = new Error("BOSSの認証が切れました。再認証してください。");
     err.code = "NEED_AUTH";
+    err.tokens = { ...current, accessToken: null };
     throw err;
   }
   if (!res.ok) {
@@ -153,7 +171,7 @@ async function fetchInventory() {
   }
   const data = await res.json();
   const list = Array.isArray(data) ? data : data.items || data.inventories || data.list || [];
-  return list.map(normalizeItem);
+  return { items: list.map(normalizeItem), tokens: current };
 }
 
-module.exports = { isConfigured, hasTokens, getAuthorizeUrl, exchangeCode, fetchInventory };
+module.exports = { isConfigured, getAuthorizeUrl, exchangeCode, fetchInventory };
