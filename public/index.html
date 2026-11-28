@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BOSS在庫管理画面</title>
+<link rel="stylesheet" href="/public/style.css">
+</head>
+<body>
+<header>
+  <h1>BOSS在庫管理画面</h1>
+  <div class="header-right">
+    <span id="modeBadge" class="badge badge-demo">確認中…</span>
+    <button id="refreshBtn" type="button">更新する</button>
+    <button id="authBtn" type="button" class="secondary" hidden>BOSSと連携する</button>
+  </div>
+</header>
+
+<main>
+  <div id="demoBanner" class="banner" hidden>
+    デモモード：サンプルデータ（wd379ls系など18件）を表示しています。BOSSとはまだつながっていません。
+  </div>
+  <div id="authBanner" class="banner banner-info" hidden>
+    BOSSの認証がまだ完了していません。「BOSSと連携する」ボタンから認証してください。
+  </div>
+  <div id="errorBox" class="banner banner-error" hidden></div>
+  <div id="okBox" class="banner banner-ok" hidden>BOSSとの連携が完了しました。</div>
+
+  <section class="controls">
+    <label>
+      SKU・商品コードで検索
+      <input id="searchInput" type="search" placeholder="例：wd379ls" autocomplete="off">
+    </label>
+    <label class="inline">
+      <input id="lowOnlyCheck" type="checkbox">
+      僅少在庫だけ表示
+    </label>
+    <label>
+      僅少の基準（販売可能数）
+      <input id="thresholdInput" type="number" min="0" value="5" style="width: 4.5em"> 以下
+    </label>
+    <span id="countLabel" class="count"></span>
+  </section>
+
+  <p id="fetchedAt" class="meta"></p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>商品コード（SKU）</th>
+        <th>JANコード</th>
+        <th class="num">販売可能数</th>
+        <th class="num">引当済</th>
+        <th class="num">実在庫</th>
+        <th>倉庫別在庫</th>
+        <th>最終更新日時</th>
+      </tr>
+    </thead>
+    <tbody id="tbody">
+      <tr><td colspan="7">読み込み中…</td></tr>
+    </tbody>
+  </table>
+
+  <p class="note">v1は読み取り専用です。在庫数の変更はこの画面からはできません。</p>
+</main>
+
+<script src="/public/app.js"></script>
+</body>
+</html>
